@@ -1,0 +1,1226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>College Election Voting System (Offline)</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Chart.js CDN for results visualization -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
+    
+    <script type="module">
+        // --- START LOCAL STORAGE CONFIGURATION ---
+        // This application runs completely offline using localStorage.
+        const APP_ID = 'college-voting-system-offline'; 
+
+        const LOCAL_STORAGE_KEYS = {
+            VOTERS: `${APP_ID}_voters`,
+            CANDIDATES: `${APP_ID}_candidates`,
+            ELECTION_SETTINGS: `${APP_ID}_election_settings`,
+            VOTES: `${APP_ID}_votes`
+        };
+        // --- END LOCAL STORAGE CONFIGURATION ---
+
+        // Reference to the message modal for user feedback
+        let messageModal = null;
+        let messageModalText = null;
+        
+        // References for the generic Confirmation Modal
+        let confirmModal = null;
+        let confirmModalText = null;
+        let confirmModalButton = null;
+
+        // --- Utility Functions for Local Storage ---
+
+        /**
+         * Saves data to localStorage.
+         */
+        function saveToLocalStorage(key, data) {
+            try {
+                localStorage.setItem(key, JSON.stringify(data));
+                console.log(`Data saved to localStorage under key: ${key}`);
+            } catch (e) {
+                console.error(`Error saving data to localStorage for key ${key}:`, e);
+                showMessage(`Error saving data locally: ${e.message}`, 'error');
+            }
+        }
+
+        /**
+         * Loads data from localStorage.
+         */
+        function loadFromLocalStorage(key, defaultValue) {
+            try {
+                const data = localStorage.getItem(key);
+                return data ? JSON.parse(data) : defaultValue;
+            } catch (e) {
+                console.error(`Error loading or parsing data from localStorage for key ${key}:`, e);
+                showMessage(`Error loading data locally: ${e.message}`, 'error');
+                return defaultValue;
+            }
+        }
+
+        // --- Utility Functions (Messaging & Confirmation) ---
+
+        /**
+         * Displays a message in a custom modal (non-blocking notification).
+         * @param {string} message - The message to display.
+         * @param {string} type - 'success', 'error', or 'info'.
+         */
+        function showMessage(message, type = 'info') {
+            if (!messageModal) {
+                messageModal = document.getElementById('message-modal');
+                messageModalText = document.getElementById('message-modal-text');
+            }
+            if (messageModal && messageModalText) {
+                // Determine classes based on type
+                let baseClasses = 'bg-blue-100 border-blue-400 text-blue-700';
+                if (type === 'success') baseClasses = 'bg-green-100 border-green-400 text-green-700';
+                if (type === 'error') baseClasses = 'bg-red-100 border-red-400 text-red-700';
+
+                messageModalText.textContent = message;
+                messageModal.className = `fixed top-4 left-1/2 -translate-x-1/2 opacity-0 transition-opacity duration-300 px-6 py-3 rounded-lg shadow-xl border-l-4 z-50 ${baseClasses}`;
+                
+                messageModal.classList.remove('hidden');
+                setTimeout(() => {
+                    messageModal.classList.add('opacity-100');
+                }, 10); 
+                
+                setTimeout(() => {
+                    messageModal.classList.remove('opacity-100');
+                    messageModal.classList.add('opacity-0');
+                    setTimeout(() => {
+                        messageModal.classList.add('hidden');
+                    }, 300);
+                }, 3000);
+            }
+        }
+        
+        /**
+         * Shows a generic confirmation modal (replaces browser's confirm()).
+         * @param {string} message - The message to confirm.
+         * @param {function} onConfirm - Callback function if user confirms.
+         * @param {string} confirmText - Text for the confirm button.
+         */
+        function showConfirmationModal(message, onConfirm, confirmText = "Confirm") {
+            if (!confirmModal) {
+                confirmModal = document.getElementById('confirmation-modal');
+                confirmModalText = document.getElementById('confirm-modal-text');
+                confirmModalButton = document.getElementById('confirm-action-btn');
+            }
+
+            confirmModalText.textContent = message;
+            confirmModalButton.textContent = confirmText;
+
+            // Clear previous listeners and add new one
+            confirmModalButton.onclick = () => {
+                onConfirm();
+                closeConfirmationModal();
+            };
+            
+            confirmModal.classList.remove('hidden');
+        }
+
+        /**
+         * Closes the confirmation modal.
+         */
+        function closeConfirmationModal() {
+            document.getElementById('confirmation-modal').classList.add('hidden');
+            if(confirmModalButton) confirmModalButton.onclick = null; // Clear listener
+        }
+        window.closeConfirmationModal = closeConfirmationModal; // Expose globally
+
+        /**
+         * Simple hashing function (for simulation, not for production-grade security).
+         */
+        function simpleHash(str) {
+            let hash = 0;
+            for (let i = 0; i < str.length; i++) {
+                const char = str.charCodeAt(i);
+                hash = ((hash << 5) - hash) + char;
+                hash |= 0; // Convert to 32bit integer
+            }
+            return hash.toString();
+        }
+
+        /**
+         * Generates a simple unique ID.
+         */
+        function generateUniqueId() {
+            return Date.now().toString(36) + Math.random().toString(36).substring(2);
+        }
+
+        /**
+         * Switches between different views (admin, student, results, login).
+         * @param {string} viewId - The ID of the view to show.
+         */
+        function showView(viewId) {
+            document.querySelectorAll('.view-panel').forEach(panel => {
+                panel.classList.add('hidden');
+            });
+            document.getElementById(viewId).classList.remove('hidden');
+            
+            // Logic executed on view change
+            if (viewId === 'admin-login-view' || viewId === 'student-login-view') {
+                document.getElementById('admin-login-form')?.reset();
+                document.getElementById('student-login-form')?.reset();
+            }
+            if (viewId === 'student-panel') {
+                renderBallot(); 
+            }
+            if (viewId === 'results-panel') {
+                renderResultsChart(); 
+            }
+        }
+
+        // --- Global State Variables (Loaded from Local Storage) ---
+        let currentAdminUser = null; 
+        let currentStudentUser = null; 
+        let candidates = [];
+        let electionSettings = { startTime: null, endTime: null };
+        let votes = [];
+        let voterList = [];
+
+        let voteChartInstance = null; // Chart.js instance
+
+        /**
+         * Initializes application data by loading from local storage.
+         */
+        function initializeAppData() {
+            // Display loading screen first
+            showView('loading-view');
+            
+            voterList = loadFromLocalStorage(LOCAL_STORAGE_KEYS.VOTERS, []);
+            candidates = loadFromLocalStorage(LOCAL_STORAGE_KEYS.CANDIDATES, []);
+            electionSettings = loadFromLocalStorage(LOCAL_STORAGE_KEYS.ELECTION_SETTINGS, { startTime: null, endTime: null });
+            votes = loadFromLocalStorage(LOCAL_STORAGE_KEYS.VOTES, []);
+
+            // Sort candidates for consistent display
+            candidates.sort((a, b) => a.position.localeCompare(b.position) || a.name.localeCompare(b.name));
+
+            console.log("App data loaded from localStorage:", { voterList, candidates, electionSettings, votes });
+
+            // Render initial UI based on loaded data
+            renderCandidateList();
+            renderVoterList();
+            updateElectionStatusDisplay();
+            renderResultsChart(); 
+
+            showView('main-menu-view'); // Show main menu after data is loaded
+        }
+
+        // --- Main Menu and View Management ---
+        document.addEventListener('DOMContentLoaded', () => {
+            // Initialize global modal references
+            messageModal = document.getElementById('message-modal');
+            messageModalText = document.getElementById('message-modal-text');
+            confirmModal = document.getElementById('confirmation-modal');
+            confirmModalText = document.getElementById('confirm-modal-text');
+            confirmModalButton = document.getElementById('confirm-action-btn');
+            
+            document.getElementById('admin-btn')?.addEventListener('click', () => showView('admin-login-view'));
+            document.getElementById('student-btn')?.addEventListener('click', () => showView('student-login-view'));
+            document.getElementById('results-btn')?.addEventListener('click', () => showView('results-panel'));
+            document.querySelectorAll('.back-to-main')?.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    // Clear current user sessions when going back to main menu
+                    currentAdminUser = null;
+                    currentStudentUser = null;
+                    showView('main-menu-view');
+                });
+            });
+
+            // Admin Panel Navigation
+            document.getElementById('manage-voters-btn')?.addEventListener('click', () => showAdminSubView('voter-management-subview'));
+            document.getElementById('manage-candidates-btn')?.addEventListener('click', () => showAdminSubView('candidate-management-subview'));
+            document.getElementById('configure-election-btn')?.addEventListener('click', () => showAdminSubView('election-configuration-subview'));
+
+            // Handle manual voter addition
+            document.getElementById('add-voter-form')?.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const name = document.getElementById('new-voter-name').value;
+                const studentId = document.getElementById('new-voter-id').value;
+                const email = document.getElementById('new-voter-email').value;
+                const password = document.getElementById('new-voter-password').value; 
+
+                if (!name || !studentId || !password) {
+                    showMessage("Voter name, Student ID, and Password are required.", "error");
+                    return;
+                }
+
+                // Check if studentId already exists
+                if (voterList.some(voter => voter.studentId === studentId)) {
+                    showMessage(`Voter with Student ID ${studentId} already exists.`, "error");
+                    return;
+                }
+
+                const newVoterData = {
+                    id: generateUniqueId(), 
+                    name: name,
+                    studentId: studentId,
+                    email: email,
+                    password: password, 
+                    passwordHash: simpleHash(password), 
+                    hasVoted: false
+                };
+
+                voterList.push(newVoterData);
+                saveToLocalStorage(LOCAL_STORAGE_KEYS.VOTERS, voterList); 
+
+                showMessage(`Voter ${name} added! Password: ${password}`, "success");
+                e.target.reset(); 
+                renderVoterList(); 
+
+                // Display the entered password temporarily for the admin
+                const generatedCredentialsList = document.getElementById('generated-credentials-list');
+                const li = document.createElement('li');
+                li.className = 'text-sm text-gray-700 p-1 border-b border-gray-200 last:border-b-0';
+                li.textContent = `Name: ${name}, Student ID: ${studentId}, Password: ${password}`;
+                generatedCredentialsList?.appendChild(li);
+            });
+
+            // Handle voter details modal form submission for updates
+            document.getElementById('edit-voter-form')?.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const voterIdToEdit = document.getElementById('edit-voter-id').value;
+                const updatedName = document.getElementById('edit-voter-name').value;
+                const updatedStudentId = document.getElementById('edit-voter-student-id').value;
+                const updatedEmail = document.getElementById('edit-voter-email').value;
+                const newPassword = document.getElementById('edit-voter-password').value;
+
+                if (!updatedName || !updatedStudentId) {
+                    showMessage("Name and Student ID are required.", "error");
+                    return;
+                }
+
+                const voterIndex = voterList.findIndex(v => v.id === voterIdToEdit);
+                if (voterIndex > -1) {
+                    // Check if updated studentId already exists for another voter
+                    const existingVoterWithSameId = voterList.find(v => v.studentId === updatedStudentId && v.id !== voterIdToEdit);
+                    if (existingVoterWithSameId) {
+                        showMessage(`Voter with Student ID ${updatedStudentId} already exists for another voter.`, "error");
+                        return;
+                    }
+
+                    voterList[voterIndex].name = updatedName;
+                    voterList[voterIndex].studentId = updatedStudentId;
+                    voterList[voterIndex].email = updatedEmail;
+
+                    if (newPassword) {
+                        voterList[voterIndex].password = newPassword; // Update plain password
+                        voterList[voterIndex].passwordHash = simpleHash(newPassword); // Update hashed password
+                    }
+
+                    saveToLocalStorage(LOCAL_STORAGE_KEYS.VOTERS, voterList); // Save updated list
+                    showMessage("Voter details updated successfully!", "success");
+                    closeVoterDetailsModal();
+                    renderVoterList(); // Re-render the list
+                } else {
+                    showMessage("Voter not found.", "error");
+                }
+            });
+            
+            // Initialize application data on DOM ready
+            initializeAppData();
+
+        });
+
+        /**
+         * Shows a specific sub-view within the admin panel.
+         * @param {string} subViewId - The ID of the admin sub-view to show.
+         */
+        function showAdminSubView(subViewId) {
+            document.querySelectorAll('.admin-subview').forEach(panel => {
+                panel.classList.add('hidden');
+            });
+            document.getElementById(subViewId)?.classList.remove('hidden');
+
+            // Update active state of navigation buttons
+            document.querySelectorAll('.admin-nav-btn').forEach(btn => {
+                if (btn.id === subViewId.replace('-subview', '-btn')) {
+                    btn.classList.add('bg-indigo-700');
+                    btn.classList.remove('bg-indigo-500');
+                } else {
+                    btn.classList.remove('bg-indigo-700');
+                    btn.classList.add('bg-indigo-500');
+                }
+            });
+        }
+
+
+        // --- Admin Login ---
+        const ADMIN_USERNAME = "admin";
+        const ADMIN_PASSWORD_HASH = simpleHash("password123"); 
+
+        document.getElementById('admin-login-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const username = document.getElementById('admin-username').value;
+            const password = document.getElementById('admin-password').value;
+
+            if (username === ADMIN_USERNAME && simpleHash(password) === ADMIN_PASSWORD_HASH) {
+                currentAdminUser = { username: ADMIN_USERNAME };
+                showMessage("Admin login successful!", "success");
+                showView('admin-panel');
+                showAdminSubView('voter-management-subview'); // Default admin sub-view
+            } else {
+                showMessage("Invalid admin credentials.", "error");
+            }
+        });
+
+        // --- Admin Voter Management ---
+
+        /**
+         * Renders the list of registered voters in the admin panel.
+         */
+        function renderVoterList() {
+            const voterListDiv = document.getElementById('admin-voter-list');
+            if (!voterListDiv) return;
+            voterListDiv.innerHTML = ''; 
+
+            if (voterList.length === 0) {
+                voterListDiv.innerHTML = '<p class="text-gray-500 p-4">No voters registered yet.</p>';
+                return;
+            }
+
+            const table = document.createElement('table');
+            table.className = 'min-w-full divide-y divide-gray-200';
+            table.innerHTML = `
+                <thead class="bg-gray-50">
+                    <tr>
+                        <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider rounded-tl-lg">Name</th>
+                        <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Student ID</th>
+                        <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider hidden sm:table-cell">Email</th>
+                        <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Voted</th>
+                        <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider rounded-tr-lg">Actions</th>
+                    </tr>
+                </thead>
+                <tbody class="bg-white divide-y divide-gray-200"></tbody>
+            `;
+            const tbody = table.querySelector('tbody');
+
+            voterList.forEach(voter => {
+                const row = document.createElement('tr');
+                row.className = 'hover:bg-indigo-50 transition duration-150';
+                row.innerHTML = `
+                    <td class="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-900">${voter.name}</td>
+                    <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-600">${voter.studentId}</td>
+                    <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-600 hidden sm:table-cell">${voter.email || 'N/A'}</td>
+                    <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-600">
+                        <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${voter.hasVoted ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}">
+                            ${voter.hasVoted ? 'Voted' : 'Pending'}
+                        </span>
+                    </td>
+                    <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-600">
+                        <button onclick="window.openVoterDetailsModal('${voter.id}')" class="px-3 py-1 bg-blue-500 text-white text-sm font-medium rounded-md hover:bg-blue-600 transition duration-200 shadow-sm">Edit</button>
+                    </td>
+                `;
+                tbody.appendChild(row);
+            });
+            voterListDiv.appendChild(table);
+        }
+
+        /**
+         * Opens the voter details modal and populates it with voter data.
+         */
+        function openVoterDetailsModal(voterId) {
+            const voter = voterList.find(v => v.id === voterId);
+            if (voter) {
+                document.getElementById('edit-voter-id').value = voter.id;
+                document.getElementById('edit-voter-name').value = voter.name;
+                document.getElementById('edit-voter-student-id').value = voter.studentId;
+                document.getElementById('edit-voter-email').value = voter.email || '';
+                document.getElementById('current-voter-password-display').textContent = voter.password || 'N/A'; 
+                document.getElementById('edit-voter-password').value = ''; 
+                document.getElementById('voter-details-modal').classList.remove('hidden');
+                showMessage(`Viewing/Editing voter: ${voter.name}`, "info");
+            }
+        }
+
+        /**
+         * Closes the voter details modal.
+         */
+        function closeVoterDetailsModal() {
+            document.getElementById('voter-details-modal').classList.add('hidden');
+            document.getElementById('edit-voter-form').reset();
+        }
+        
+        window.openVoterDetailsModal = openVoterDetailsModal;
+        window.closeVoterDetailsModal = closeVoterDetailsModal;
+
+
+        // --- Admin Candidate Management ---
+
+        /**
+         * Adds or updates a candidate.
+         */
+        document.getElementById('add-candidate-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const candidateId = document.getElementById('candidate-id').value;
+            const name = document.getElementById('candidate-name').value;
+            const position = document.getElementById('candidate-position').value;
+            const manifesto = document.getElementById('candidate-manifesto').value;
+            const imageUrl = document.getElementById('candidate-image').value;
+
+            if (!name || !position) {
+                showMessage("Candidate name and position are required.", "error");
+                return;
+            }
+
+            const candidateData = { id: candidateId || generateUniqueId(), name, position, manifesto, imageUrl };
+
+            if (candidateId) {
+                // Update existing candidate
+                const index = candidates.findIndex(c => c.id === candidateId);
+                if (index > -1) {
+                    candidates[index] = candidateData;
+                    showMessage("Candidate updated successfully!", "success");
+                } else {
+                    showMessage("Candidate not found for update.", "error");
+                }
+            } else {
+                // Add new candidate
+                candidates.push(candidateData);
+                showMessage("Candidate added successfully!", "success");
+            }
+            candidates.sort((a, b) => a.position.localeCompare(b.position) || a.name.localeCompare(b.name)); // Re-sort
+            saveToLocalStorage(LOCAL_STORAGE_KEYS.CANDIDATES, candidates); // Save updated list
+            e.target.reset(); // Clear form
+            document.getElementById('candidate-id').value = ''; // Clear ID for next add/update
+            renderCandidateList(); // Re-render the list
+        });
+
+        /**
+         * Populates the candidate form for editing.
+         */
+        function editCandidate(id) {
+            const candidate = candidates.find(c => c.id === id);
+            if (candidate) {
+                document.getElementById('candidate-id').value = candidate.id;
+                document.getElementById('candidate-name').value = candidate.name;
+                document.getElementById('candidate-position').value = candidate.position;
+                document.getElementById('candidate-manifesto').value = candidate.manifesto;
+                document.getElementById('candidate-image').value = candidate.imageUrl;
+                document.getElementById('add-candidate-form').querySelector('button[type="submit"]').textContent = 'Update Candidate';
+                showMessage(`Editing candidate: ${candidate.name}`, "info");
+            }
+        }
+
+        /**
+         * Deletes a candidate using the custom confirmation modal.
+         */
+        function deleteCandidate(id) {
+            const candidate = candidates.find(c => c.id === id);
+            showConfirmationModal(
+                `Are you sure you want to permanently delete candidate: ${candidate.name}?`,
+                () => { // onConfirm callback
+                    const initialLength = candidates.length;
+                    candidates = candidates.filter(c => c.id !== id);
+                    if (candidates.length < initialLength) {
+                        saveToLocalStorage(LOCAL_STORAGE_KEYS.CANDIDATES, candidates); 
+                        showMessage("Candidate deleted successfully!", "success");
+                        renderCandidateList(); 
+                    } else {
+                        showMessage("Candidate not found.", "error");
+                    }
+                },
+                "Delete Candidate"
+            );
+        }
+
+        /**
+         * Renders the list of candidates in the admin panel.
+         */
+        function renderCandidateList() {
+            const candidateListDiv = document.getElementById('admin-candidate-list');
+            if (!candidateListDiv) return;
+            candidateListDiv.innerHTML = ''; 
+
+            if (candidates.length === 0) {
+                candidateListDiv.innerHTML = '<p class="text-gray-500 p-4">No candidates added yet.</p>';
+                return;
+            }
+
+            const ul = document.createElement('ul');
+            ul.className = 'space-y-4';
+            candidates.forEach(candidate => {
+                const li = document.createElement('li');
+                li.className = 'flex flex-col sm:flex-row items-center justify-between p-4 bg-white rounded-lg shadow-md border border-gray-100 transition duration-150 hover:shadow-lg';
+                li.innerHTML = `
+                    <div class="flex items-start space-x-4 w-full sm:w-auto mb-4 sm:mb-0">
+                        <img src="${candidate.imageUrl || 'https://placehold.co/80x80/6366F1/FFFFFF?text=PFP'}" alt="${candidate.name}" class="w-20 h-20 object-cover rounded-full border-4 border-indigo-200 flex-shrink-0" onerror="this.onerror=null;this.src='https://placehold.co/80x80/6366F1/FFFFFF?text=PFP';">
+                        <div class="flex-grow">
+                            <h3 class="text-xl font-bold text-gray-900">${candidate.name}</h3>
+                            <p class="text-sm font-semibold text-indigo-600">${candidate.position}</p>
+                            <p class="text-xs text-gray-500 italic mt-1">${candidate.manifesto || 'No manifesto provided'}</p>
+                        </div>
+                    </div>
+                    <div class="flex space-x-3 flex-shrink-0 mt-4 sm:mt-0">
+                        <button onclick="window.editCandidate('${candidate.id}')" class="px-4 py-2 bg-blue-500 text-white text-sm font-medium rounded-lg hover:bg-blue-600 transition duration-200 shadow-md">Edit</button>
+                        <button onclick="window.deleteCandidate('${candidate.id}')" class="px-4 py-2 bg-red-500 text-white text-sm font-medium rounded-lg hover:bg-red-600 transition duration-200 shadow-md">Delete</button>
+                    </div>
+                `;
+                ul.appendChild(li);
+            });
+            candidateListDiv.appendChild(ul);
+        }
+        
+        window.editCandidate = editCandidate;
+        window.deleteCandidate = deleteCandidate;
+
+
+        // --- Admin Election Configuration ---
+
+        /**
+         * Saves election start and end times to local storage.
+         */
+        document.getElementById('election-config-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const startTimeStr = document.getElementById('election-start-time').value;
+            const endTimeStr = document.getElementById('election-end-time').value;
+
+            const startTime = new Date(startTimeStr).getTime();
+            const endTime = new Date(endTimeStr).getTime();
+
+            if (isNaN(startTime) || isNaN(endTime) || startTime >= endTime) {
+                showMessage("Please enter valid start and end dates/times. End time must be after start time.", "error");
+                return;
+            }
+
+            electionSettings = { startTime, endTime };
+            saveToLocalStorage(LOCAL_STORAGE_KEYS.ELECTION_SETTINGS, electionSettings); 
+            showMessage("Election times saved successfully!", "success");
+            updateElectionStatusDisplay(); 
+            renderResultsChart(); 
+        });
+
+        /**
+         * Updates the display of the current election status.
+         */
+        function updateElectionStatusDisplay() {
+            const statusDiv = document.getElementById('election-status-display');
+            if (!statusDiv) return;
+
+            const now = Date.now();
+            const start = electionSettings.startTime;
+            const end = electionSettings.endTime;
+
+            let statusText = "";
+            let statusColor = "";
+            let statusIcon = "";
+
+            if (start && end) {
+                const startDate = new Date(start).toLocaleString();
+                const endDate = new Date(end).toLocaleString();
+
+                if (now < start) {
+                    statusText = `Election Not Started. Starts: ${startDate}`;
+                    statusColor = "text-blue-600";
+                    statusIcon = `<i class="ph-clock-countdown-bold text-2xl mr-2"></i>`;
+                } else if (now >= start && now < end) {
+                    statusText = `Voting is LIVE! Ends: ${endDate}`;
+                    statusColor = "text-green-600";
+                    statusIcon = `<i class="ph-megaphone-bold text-2xl mr-2"></i>`;
+                } else {
+                    statusText = `Election Concluded. Ended: ${endDate}`;
+                    statusColor = "text-red-600";
+                    statusIcon = `<i class="ph-checks-bold text-2xl mr-2"></i>`;
+                }
+            } else {
+                statusText = "Election dates not configured.";
+                statusColor = "text-gray-500";
+                statusIcon = `<i class="ph-calendar-x-bold text-2xl mr-2"></i>`;
+            }
+            statusDiv.innerHTML = `<p class="flex items-center justify-center ${statusColor} text-lg font-bold">
+                ${statusIcon}${statusText}
+            </p>`;
+
+            // Pre-fill date inputs if settings exist
+            if (start) {
+                document.getElementById('election-start-time').value = new Date(start).toISOString().slice(0, 16);
+            }
+            if (end) {
+                document.getElementById('election-end-time').value = new Date(end).toISOString().slice(0, 16);
+            }
+        }
+
+
+        // --- Student Login ---
+
+        document.getElementById('student-login-form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const studentId = document.getElementById('student-id').value;
+            const password = document.getElementById('student-password').value;
+
+            if (!studentId || !password) {
+                showMessage("Please enter student ID and password.", "error");
+                return;
+            }
+
+            let voterFound = voterList.find(voter =>
+                voter.studentId === studentId && voter.passwordHash === simpleHash(password)
+            );
+
+            if (voterFound) {
+                const now = Date.now();
+                if (!electionSettings.startTime || !electionSettings.endTime) {
+                    showMessage("Election dates are not configured by the admin yet.", "error");
+                    return;
+                }
+                if (now < electionSettings.startTime) {
+                    showMessage("Voting has not started yet.", "error");
+                    return;
+                }
+                if (now >= electionSettings.endTime) {
+                    showMessage("Voting has concluded.", "error");
+                    return;
+                }
+
+                if (voterFound.hasVoted) {
+                    showMessage("You have already voted.", "error");
+                } else {
+                    currentStudentUser = voterFound;
+                    showMessage(`Welcome, ${currentStudentUser.name}!`, "success");
+                    showView('student-panel');
+                }
+            } else {
+                showMessage("Invalid student ID or password.", "error");
+            }
+        });
+
+
+        // --- Student Voting Interface ---
+
+        /**
+         * Renders the ballot dynamically for the student.
+         */
+        function renderBallot() {
+            const ballotDiv = document.getElementById('ballot-form');
+            if (!ballotDiv || !currentStudentUser) return;
+
+            ballotDiv.innerHTML = ''; 
+            
+            // Student Welcome Info
+            const studentInfoDiv = document.getElementById('student-info');
+            if (studentInfoDiv) {
+                studentInfoDiv.innerHTML = `
+                    <p class="text-gray-700 text-lg font-medium">Casting ballot for:</p>
+                    <p class="font-extrabold text-2xl text-green-700">${currentStudentUser.name}</p>
+                    <p class="text-sm text-gray-500">Student ID: ${currentStudentUser.studentId}</p>
+                `;
+            }
+
+            if (candidates.length === 0) {
+                ballotDiv.innerHTML = '<p class="text-gray-500 text-center py-8 border-t border-gray-200 mt-4">No candidates available for voting yet. Please check back later.</p>';
+                return;
+            }
+
+            // Group candidates by position
+            const candidatesByPosition = {};
+            candidates.forEach(c => {
+                if (!candidatesByPosition[c.position]) {
+                    candidatesByPosition[c.position] = [];
+                }
+                candidatesByPosition[c.position].push(c);
+            });
+
+            // Create a form for each position
+            for (const position in candidatesByPosition) {
+                const positionDiv = document.createElement('div');
+                positionDiv.className = 'mb-6 p-6 bg-white rounded-xl shadow-lg border-t-4 border-indigo-400';
+                positionDiv.innerHTML = `
+                    <h3 class="text-2xl font-extrabold mb-4 text-indigo-700 border-b pb-2">${position} <span class="text-base text-red-500 font-normal">(Required)</span></h3>
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-4"></div>
+                `;
+                const candidatesGrid = positionDiv.querySelector('div');
+
+                candidatesByPosition[position].forEach(candidate => {
+                    const candidateCard = document.createElement('label');
+                    candidateCard.className = 'group block border-2 border-gray-300 rounded-xl p-5 cursor-pointer transition duration-300 ease-in-out hover:shadow-xl hover:border-indigo-500 has-[:checked]:border-green-600 has-[:checked]:bg-green-50/50';
+                    candidateCard.innerHTML = `
+                        <input type="radio" name="vote_${position}" value="${candidate.id}" class="hidden peer">
+                        <div class="flex flex-col items-center text-center">
+                            <div class="w-24 h-24 mb-3 relative">
+                                <img src="${candidate.imageUrl || 'https://placehold.co/96x96/6366F1/FFFFFF?text=PFP'}" alt="${candidate.name}" class="w-full h-full object-cover rounded-full border-4 border-gray-300 group-hover:border-indigo-400 peer-checked:border-green-600 transition" onerror="this.onerror=null;this.src='https://placehold.co/96x96/6366F1/FFFFFF?text=PFP';">
+                                <i class="ph-check-circle-fill absolute -bottom-1 -right-1 text-2xl text-white bg-green-600 rounded-full border-2 border-white scale-0 peer-checked:scale-100 transition-transform duration-200"></i>
+                            </div>
+                            <p class="font-extrabold text-lg text-gray-800 peer-checked:text-green-800">${candidate.name}</p>
+                            <p class="text-xs text-gray-500 h-10 overflow-hidden mt-1">${candidate.manifesto || 'No manifesto'}</p>
+                        </div>
+                    `;
+                    candidatesGrid.appendChild(candidateCard);
+                });
+                ballotDiv.appendChild(positionDiv);
+            }
+
+            // Submit button
+            const submitButton = document.createElement('button');
+            submitButton.type = 'button'; 
+            submitButton.textContent = 'Cast My Vote Securely';
+            submitButton.className = 'w-full py-4 px-6 bg-green-600 text-white font-extrabold rounded-xl shadow-xl hover:bg-green-700 transition duration-300 transform hover:scale-[1.01] flex items-center justify-center gap-2 mt-8';
+            submitButton.innerHTML = `<i class="ph-lock-key-fill text-xl"></i> ${submitButton.textContent}`;
+            submitButton.addEventListener('click', castVote);
+            ballotDiv.appendChild(submitButton);
+
+        }
+
+        /**
+         * Handles casting the vote.
+         */
+        function castVote() {
+            const selectedVotes = {};
+            const positions = Object.keys(candidates.reduce((acc, c) => {
+                acc[c.position] = true;
+                return acc;
+            }, {}));
+
+            let allPositionsVoted = true;
+            for (const position of positions) {
+                const selectedCandidate = document.querySelector(`input[name="vote_${position}"]:checked`);
+                if (selectedCandidate) {
+                    selectedVotes[position] = selectedCandidate.value;
+                } else {
+                    allPositionsVoted = false;
+                    break;
+                }
+            }
+
+            if (!allPositionsVoted) {
+                showMessage("Please select a candidate for every position before casting your vote.", "error");
+                return;
+            }
+
+            if (!currentStudentUser || currentStudentUser.hasVoted) {
+                showMessage("Authentication error: You are not authorized or have already voted.", "error");
+                return;
+            }
+
+            // Confirmation step
+            showConfirmationModal(
+                "Are you absolutely sure you want to submit your final ballot? You cannot change your vote after confirmation.",
+                () => {
+                    // Mark voter as voted in local storage
+                    const voterIndex = voterList.findIndex(v => v.id === currentStudentUser.id);
+                    if (voterIndex > -1) {
+                        voterList[voterIndex].hasVoted = true;
+                        saveToLocalStorage(LOCAL_STORAGE_KEYS.VOTERS, voterList);
+                    }
+
+                    // Add anonymous votes to local storage
+                    for (const position in selectedVotes) {
+                        votes.push({
+                            candidateId: selectedVotes[position],
+                            position: position,
+                            timestamp: Date.now()
+                        });
+                    }
+                    saveToLocalStorage(LOCAL_STORAGE_KEYS.VOTES, votes);
+
+                    currentStudentUser.hasVoted = true; // Update local state
+                    showMessage("Your vote has been cast successfully and securely!", "success");
+                    showView('main-menu-view'); // Redirect after voting
+                },
+                "Yes, Submit Final Vote"
+            );
+        }
+
+
+        // --- Results Display ---
+
+        /**
+         * Renders the results chart using Chart.js.
+         */
+        function renderResultsChart() {
+            const resultsContainer = document.getElementById('results-display-container');
+            if (!resultsContainer) return;
+
+            const now = Date.now();
+            const electionEnded = electionSettings.endTime && now >= electionSettings.endTime;
+
+            if (!electionEnded) {
+                resultsContainer.innerHTML = '<div class="text-center py-20"><i class="ph-lock-key-bold text-6xl text-purple-400 mb-4"></i><p class="text-xl text-gray-600 font-semibold">Results are secured and will be unlocked once the election concludes.</p><p class="text-sm text-gray-500 mt-2">Check the Configuration panel for the scheduled end time.</p></div>';
+                if (voteChartInstance) {
+                    voteChartInstance.destroy();
+                    voteChartInstance = null;
+                }
+                return;
+            } 
+            
+            // Results are concluded, calculate and display charts
+            
+            // Calculate vote counts per candidate
+            const voteCounts = {};
+            votes.forEach(vote => {
+                voteCounts[vote.candidateId] = (voteCounts[vote.candidateId] || 0) + 1;
+            });
+
+            // Prepare data for Chart.js
+            const chartData = {};
+            candidates.forEach(candidate => {
+                if (!chartData[candidate.position]) {
+                    chartData[candidate.position] = { labels: [], data: [], colors: [], totalVotes: 0 };
+                }
+                const count = voteCounts[candidate.id] || 0;
+                chartData[candidate.position].labels.push(candidate.name);
+                chartData[candidate.position].data.push(count);
+                chartData[candidate.position].totalVotes += count;
+                // Assign a color scheme based on position, or just indigo/gray if total is low
+                const hue = Math.floor(Math.random() * 360);
+                chartData[candidate.position].colors.push(`hsl(${hue}, 70%, 50%)`);
+            });
+
+            resultsContainer.innerHTML = ''; // Clear previous content to re-render all charts
+
+            for (const position in chartData) {
+                const canvasId = `chart-${position.replace(/\s+/g, '-')}`;
+                const positionData = chartData[position];
+                
+                // Sort candidates within the chart data by votes (highest first)
+                // FIXED: changed positionA.data[a] to positionData.data[a]
+                const sortedIndexes = positionData.data.map((_, i) => i).sort((a, b) => positionData.data[b] - positionData.data[a]);
+
+                const sortedLabels = sortedIndexes.map(i => positionData.labels[i]);
+                const sortedData = sortedIndexes.map(i => positionData.data[i]);
+                const sortedColors = sortedIndexes.map(i => positionData.colors[i]);
+                
+                const chartWrapper = document.createElement('div');
+                chartWrapper.className = 'mb-10 p-6 bg-white rounded-xl shadow-lg border-t-4 border-purple-400';
+                chartWrapper.innerHTML = `
+                    <h3 class="text-3xl font-extrabold text-center mb-4 text-purple-700">${position} Results</h3>
+                    <p class="text-center text-gray-600 mb-6 font-medium">Total votes cast for this position: <span class="text-purple-800 font-bold">${positionData.totalVotes}</span></p>
+                    <div class="relative w-full" style="height: ${Math.max(300, sortedLabels.length * 60)}px;">
+                        <canvas id="${canvasId}" class="w-full h-full"></canvas>
+                    </div>
+                `;
+                resultsContainer.appendChild(chartWrapper);
+
+                const ctx = document.getElementById(canvasId).getContext('2d');
+                new Chart(ctx, {
+                    type: 'bar',
+                    data: {
+                        labels: sortedLabels,
+                        datasets: [{
+                            label: 'Votes',
+                            data: sortedData,
+                            backgroundColor: sortedColors,
+                            borderColor: sortedColors.map(color => color.replace('50%)', '40%)')), 
+                            borderWidth: 1.5,
+                            borderRadius: 6
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        indexAxis: 'y', 
+                        plugins: {
+                            legend: {
+                                display: false 
+                            },
+                            title: {
+                                display: false,
+                            },
+                            tooltip: {
+                                callbacks: {
+                                    label: (context) => `Votes: ${context.parsed.x}`
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                beginAtZero: true,
+                                grid: {
+                                    display: false 
+                                },
+                                ticks: {
+                                    precision: 0 // Ensure integer ticks
+                                }
+                            },
+                            y: {
+                                grid: {
+                                    color: '#f3f4f6' 
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0f2f5;
+        }
+        .container {
+            width: 60vw; /* Set width to 60% of viewport width */
+            min-width: 350px; /* Ensure readability on small screens */
+        }
+        /* Removed previous media queries for .container to enforce 60vw */
+        
+        /* Modal styles */
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(17, 24, 39, 0.8); /* Darker backdrop */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 1000;
+        }
+        .modal-content {
+            background-color: white;
+            padding: 2.5rem;
+            border-radius: 1rem;
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.2), 0 10px 10px -5px rgba(0, 0, 0, 0.05);
+            width: 90%;
+            max-width: 550px;
+            position: relative;
+            animation: fadeIn 0.3s ease-out;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(-20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen py-8">
+
+    <!-- Message Notification Modal -->
+    <div id="message-modal" class="fixed top-4 left-1/2 -translate-x-1/2 hidden opacity-0 transition-opacity duration-300 px-6 py-3 rounded-lg shadow-lg border-l-4 z-50">
+        <p id="message-modal-text" class="font-semibold"></p>
+    </div>
+
+    <div class="container mx-auto p-4 bg-white rounded-2xl shadow-2xl border border-gray-100">
+        <h1 class="text-5xl font-extrabold text-center text-gray-900 mb-2 mt-4 flex items-center justify-center">
+            <i class="ph-graduation-cap-fill text-indigo-600 mr-3"></i>
+            Campus Poll
+        </h1>
+        <p class="text-center text-gray-500 mb-8 text-lg font-light">Secure Offline Election System</p>
+
+        <!-- Loading View -->
+        <div id="loading-view" class="view-panel text-center py-20">
+            <div class="animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-indigo-500 mx-auto mb-4"></div>
+            <p class="text-xl text-gray-700 font-semibold">Loading data from local storage...</p>
+        </div>
+
+        <!-- Main Menu View -->
+        <div id="main-menu-view" class="view-panel hidden text-center space-y-6">
+            <h2 class="text-3xl font-bold text-indigo-700 mb-8">Select Your Role</h2>
+            <button id="admin-btn" class="w-full md:w-3/4 lg:w-1/2 mx-auto block py-5 px-6 bg-indigo-600 text-white text-xl font-extrabold rounded-xl shadow-lg hover:bg-indigo-700 transition duration-300 transform hover:scale-[1.01] flex items-center justify-center gap-2">
+                <i class="ph-fingerprint-bold text-2xl"></i> Admin Panel
+            </button>
+            <button id="student-btn" class="w-full md:w-3/4 lg:w-1/2 mx-auto block py-5 px-6 bg-green-600 text-white text-xl font-extrabold rounded-xl shadow-lg hover:bg-green-700 transition duration-300 transform hover:scale-[1.01] flex items-center justify-center gap-2">
+                <i class="ph-pencil-circle-fill text-2xl"></i> Student Voting
+            </button>
+            <button id="results-btn" class="w-full md:w-3/4 lg:w-1/2 mx-auto block py-5 px-6 bg-purple-600 text-white text-xl font-extrabold rounded-xl shadow-lg hover:bg-purple-700 transition duration-300 transform hover:scale-[1.01] flex items-center justify-center gap-2">
+                <i class="ph-chart-bar-fill text-2xl"></i> View Results
+            </button>
+            <p class="text-gray-400 text-sm mt-8">Note: All data is stored locally in your browser and is non-transferable.</p>
+        </div>
+
+        <!-- Admin Login View -->
+        <div id="admin-login-view" class="view-panel hidden p-8 bg-gray-50 rounded-xl shadow-lg max-w-lg mx-auto">
+            <h2 class="text-3xl font-bold text-center text-indigo-700 mb-6">Admin Login</h2>
+            <p class="text-center text-sm text-gray-500 mb-6">Default Credentials: <strong>admin</strong> / <strong>password123</strong></p>
+            <form id="admin-login-form" class="space-y-6">
+                <div>
+                    <label for="admin-username" class="block text-sm font-medium text-gray-700 mb-1">Username:</label>
+                    <input type="text" id="admin-username" name="username" class="mt-1 block w-full px-4 py-3 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500 transition" required>
+                </div>
+                <div>
+                    <label for="admin-password" class="block text-sm font-medium text-gray-700 mb-1">Password:</label>
+                    <input type="password" id="admin-password" name="password" class="mt-1 block w-full px-4 py-3 border border-gray-300 rounded-lg shadow-sm focus:ring-indigo-500 focus:border-indigo-500 transition" required>
+                </div>
+                <button type="submit" class="w-full py-3 px-6 bg-indigo-600 text-white font-semibold rounded-lg shadow-md hover:bg-indigo-700 transition duration-300 transform hover:scale-[1.005]">
+                    <i class="ph-sign-in-bold mr-2"></i> Log In
+                </button>
+            </form>
+            <button class="mt-6 w-full py-2 px-4 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition duration-200 back-to-main">Back to Main Menu</button>
+        </div>
+
+        <!-- Admin Panel View -->
+        <div id="admin-panel" class="view-panel hidden p-8 bg-gray-50 rounded-xl shadow-lg">
+            <h2 class="text-3xl font-bold text-indigo-700 mb-6 text-center">Administration Dashboard</h2>
+
+            <div class="flex flex-wrap gap-3 mb-8 justify-center border-b border-gray-200 pb-4">
+                <button id="manage-voters-btn" class="admin-nav-btn px-5 py-2 bg-indigo-500 text-white rounded-lg shadow-md transition duration-200 flex-grow md:flex-grow-0 hover:bg-indigo-700/80">Voters</button>
+                <button id="manage-candidates-btn" class="admin-nav-btn px-5 py-2 bg-indigo-500 text-white rounded-lg shadow-md transition duration-200 flex-grow md:flex-grow-0 hover:bg-indigo-700/80">Candidates</button>
+                <button id="configure-election-btn" class="admin-nav-btn px-5 py-2 bg-indigo-500 text-white rounded-lg shadow-md transition duration-200 flex-grow md:flex-grow-0 hover:bg-indigo-700/80">Configuration</button>
+            </div>
+
+            <!-- Voter Management Sub-view -->
+            <div id="voter-management-subview" class="admin-subview hidden space-y-8">
+                <div class="p-6 border border-gray-200 rounded-xl bg-white shadow-sm">
+                    <h4 class="text-2xl font-bold text-gray-800 mb-4 flex items-center"><i class="ph-user-plus-bold mr-2 text-blue-500"></i> Register New Voter</h4>
+                    <form id="add-voter-form" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <input type="text" id="new-voter-name" placeholder="Name" class="px-4 py-2 border border-gray-300 rounded-md shadow-sm" required>
+                        <input type="text" id="new-voter-id" placeholder="Student ID" class="px-4 py-2 border border-gray-300 rounded-md shadow-sm" required>
+                        <input type="email" id="new-voter-email" placeholder="Email (Optional)" class="px-4 py-2 border border-gray-300 rounded-md shadow-sm">
+                        <input type="text" id="new-voter-password" placeholder="Password (for voter login)" class="px-4 py-2 border border-gray-300 rounded-md shadow-sm" required>
+                        <button type="submit" class="md:col-span-2 py-3 px-4 bg-blue-600 text-white font-semibold rounded-lg shadow-md hover:bg-blue-700 transition duration-300">
+                            Add Voter
+                        </button>
+                    </form>
+                    <div class="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg text-blue-800 text-sm">
+                        <p class="font-bold mb-1 flex items-center"><i class="ph-warning-bold mr-2"></i> Generated Credentials:</p>
+                        <ul id="generated-credentials-list" class="list-disc pl-5 mt-2 space-y-1">
+                            <!-- Credentials will be added here -->
+                            <li class="text-xs text-gray-600">Enter voter's actual login password above.</li>
+                        </ul>
+                    </div>
+                </div>
+                
+                <h4 class="text-2xl font-bold text-gray-800 mb-4 flex items-center"><i class="ph-users-three-bold mr-2 text-indigo-500"></i> Registered Voters List</h4>
+                <div id="admin-voter-list" class="bg-white rounded-xl shadow-md overflow-x-auto">
+                    <p class="text-gray-500 p-4">Loading voters...</p>
+                </div>
+            </div>
+
+            <!-- Candidate Management Sub-view -->
+            <div id="candidate-management-subview" class="admin-subview hidden space-y-8">
+                <form id="add-candidate-form" class="p-6 border border-gray-200 rounded-xl bg-white shadow-sm space-y-4">
+                    <h4 class="text-2xl font-bold text-gray-800 mb-4 flex items-center"><i class="ph-user-circle-gear-bold mr-2 text-indigo-500"></i> Candidate Details</h4>
+                    <input type="hidden" id="candidate-id">
+                    <input type="text" id="candidate-name" placeholder="Candidate Name" class="block w-full px-4 py-3 border border-gray-300 rounded-md shadow-sm" required>
+                    <input type="text" id="candidate-position" placeholder="Position (e.g., President, Treasurer)" class="block w-full px-4 py-3 border border-gray-300 rounded-md shadow-sm" required>
+                    <textarea id="candidate-manifesto" rows="3" placeholder="Manifesto/Slogan (Optional)" class="block w-full px-4 py-3 border border-gray-300 rounded-md shadow-sm"></textarea>
+                    <input type="url" id="candidate-image" placeholder="Image URL (e.g., https://example.com/photo.jpg)" class="block w-full px-4 py-3 border border-gray-300 rounded-md shadow-sm">
+                    <button type="submit" class="w-full py-3 px-4 bg-indigo-600 text-white font-semibold rounded-lg shadow-md hover:bg-indigo-700 transition duration-300">
+                        Add/Update Candidate
+                    </button>
+                </form>
+                
+                <h4 class="text-2xl font-bold text-gray-800 mb-4 flex items-center"><i class="ph-list-checks-bold mr-2 text-indigo-500"></i> All Candidates</h4>
+                <div id="admin-candidate-list" class="bg-white p-4 rounded-xl shadow-md">
+                    <p class="text-gray-500">Loading candidates...</p>
+                </div>
+            </div>
+
+            <!-- Election Configuration Sub-view -->
+            <div id="election-configuration-subview" class="admin-subview hidden space-y-8">
+                <form id="election-config-form" class="p-6 border border-gray-200 rounded-xl bg-white shadow-sm space-y-4">
+                    <h4 class="text-2xl font-bold text-gray-800 mb-4 flex items-center"><i class="ph-calendar-check-bold mr-2 text-indigo-500"></i> Schedule Election</h4>
+                    <div>
+                        <label for="election-start-time" class="block text-sm font-medium text-gray-700 mb-1">Election Start Time (Local):</label>
+                        <input type="datetime-local" id="election-start-time" class="mt-1 block w-full px-4 py-3 border border-gray-300 rounded-md shadow-sm" required>
+                    </div>
+                    <div>
+                        <label for="election-end-time" class="block text-sm font-medium text-gray-700 mb-1">Election End Time (Local):</label>
+                        <input type="datetime-local" id="election-end-time" class="mt-1 block w-full px-4 py-3 border border-gray-300 rounded-md shadow-sm" required>
+                    </div>
+                    <button type="submit" class="w-full py-3 px-4 bg-indigo-600 text-white font-semibold rounded-lg shadow-md hover:bg-indigo-700 transition duration-300">
+                        Save Election Times
+                    </button>
+                </form>
+                <h4 class="text-2xl font-bold text-gray-800 mb-4 flex items-center"><i class="ph-info-bold mr-2 text-indigo-500"></i> Current Election Status:</h4>
+                <div id="election-status-display" class="p-4 bg-white rounded-xl shadow-md text-center">
+                    <p class="text-gray-500">Loading election status...</p>
+                </div>
+            </div>
+
+            <button class="mt-8 w-full py-2 px-4 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition duration-200 back-to-main font-semibold">
+                <i class="ph-arrow-u-up-left-bold mr-2"></i> Back to Main Menu
+            </button>
+        </div>
+
+        <!-- Student Login View -->
+        <div id="student-login-view" class="view-panel hidden p-8 bg-gray-50 rounded-xl shadow-lg max-w-lg mx-auto">
+            <h2 class="text-3xl font-bold text-center text-green-700 mb-6">Voter Access</h2>
+            <form id="student-login-form" class="space-y-6">
+                <div>
+                    <label for="student-id" class="block text-sm font-medium text-gray-700 mb-1">Student ID:</label>
+                    <input type="text" id="student-id" name="studentId" class="mt-1 block w-full px-4 py-3 border border-gray-300 rounded-lg shadow-sm focus:ring-green-500 focus:border-green-500 transition" required>
+                </div>
+                <div>
+                    <label for="student-password" class="block text-sm font-medium text-gray-700 mb-1">Password:</label>
+                    <input type="password" id="student-password" name="password" class="mt-1 block w-full px-4 py-3 border border-gray-300 rounded-lg shadow-sm focus:ring-green-500 focus:border-green-500 transition" required>
+                </div>
+                <button type="submit" class="w-full py-3 px-6 bg-green-600 text-white font-semibold rounded-lg shadow-md hover:bg-green-700 transition duration-300 transform hover:scale-[1.005]">
+                    <i class="ph-sign-in-bold mr-2"></i> Access Ballot
+                </button>
+            </form>
+            <button class="mt-6 w-full py-2 px-4 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition duration-200 back-to-main font-semibold">
+                <i class="ph-arrow-u-up-left-bold mr-2"></i> Back to Main Menu
+            </button>
+        </div>
+
+        <!-- Student Voting Panel -->
+        <div id="student-panel" class="view-panel hidden p-8 bg-gray-50 rounded-xl shadow-lg">
+            <h2 class="text-3xl font-bold text-green-700 mb-2 text-center">Official Ballot</h2>
+            <div id="student-info" class="text-center mb-6 border-b border-gray-300 pb-4">
+                <!-- Student login info will appear here -->
+            </div>
+            <div id="ballot-form" class="space-y-8">
+                <!-- Ballot items will be rendered here dynamically -->
+                <p class="text-gray-500 text-center">Loading ballot...</p>
+            </div>
+            <button class="mt-8 w-full py-2 px-4 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition duration-200 back-to-main font-semibold">
+                <i class="ph-arrow-u-up-left-bold mr-2"></i> Exit (Unsubmitted votes will be lost)
+            </button>
+        </div>
+
+        <!-- Results Panel -->
+        <div id="results-panel" class="view-panel hidden p-8 bg-gray-50 rounded-xl shadow-lg">
+            <h2 class="text-3xl font-bold text-purple-700 mb-6 text-center">Official Election Results</h2>
+            <div id="results-display-container" class="relative">
+                <!-- Chart.js canvas or message will be rendered here -->
+            </div>
+            <button class="mt-8 w-full py-2 px-4 bg-gray-200 text-gray-800 rounded-lg hover:bg-gray-300 transition duration-200 back-to-main font-semibold">
+                <i class="ph-arrow-u-up-left-bold mr-2"></i> Back to Main Menu
+            </button>
+        </div>
+
+    </div>
+
+    <!-- Generic Confirmation Modal (Used for Deletion and Vote Submission) -->
+    <div id="confirmation-modal" class="modal-overlay hidden">
+        <div class="modal-content text-center">
+            <h3 class="text-2xl font-bold text-red-600 mb-4 flex items-center justify-center"><i class="ph-warning-octagon-fill text-3xl mr-2"></i> Confirmation Required</h3>
+            <p id="confirm-modal-text" class="text-gray-700 mb-6 text-lg font-medium">Are you sure?</p>
+            <div class="flex justify-center space-x-4">
+                <button onclick="window.closeConfirmationModal()" class="px-6 py-2 bg-gray-300 text-gray-800 font-semibold rounded-lg hover:bg-gray-400 transition">
+                    Cancel
+                </button>
+                <button id="confirm-action-btn" class="px-6 py-2 bg-red-600 text-white font-semibold rounded-lg hover:bg-red-700 transition">
+                    Confirm
+                </button>
+            </div>
+        </div>
+    </div>
+
+
+    <!-- Voter Details Edit Modal -->
+    <div id="voter-details-modal" class="modal-overlay hidden">
+        <div class="modal-content">
+            <button class="modal-close-btn" onclick="window.closeVoterDetailsModal()"><i class="ph-x-bold"></i></button>
+            <h3 class="text-2xl font-bold text-gray-800 mb-6 border-b pb-2">Edit Voter Details</h3>
+            <form id="edit-voter-form" class="space-y-4">
+                <input type="hidden" id="edit-voter-id">
+                <input type="text" id="edit-voter-name" placeholder="Name" class="block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm" required>
+                <input type="text" id="edit-voter-student-id" placeholder="Student ID" class="block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm" required>
+                <input type="email" id="edit-voter-email" placeholder="Email (Optional)" class="block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm">
+                
+                <div class="p-3 bg-yellow-50 border border-yellow-200 rounded-md text-yellow-800 text-sm">
+                    <p class="font-semibold mb-2 flex items-center"><i class="ph-lock-open-bold mr-2 text-lg"></i> Current Password: <span id="current-voter-password-display" class="font-mono text-base ml-2 text-gray-900"></span></p>
+                    <p class="text-xs text-gray-700 italic">
+                        <strong class="text-red-700">Warning:</strong> Password data is saved in plain text for demonstration only.
+                    </p>
+                </div>
+                
+                <input type="text" id="edit-voter-password" placeholder="New Password (leave blank to keep current)" class="block w-full px-4 py-2 border border-gray-300 rounded-md shadow-sm">
+                
+                <button type="submit" class="w-full py-3 px-4 bg-indigo-600 text-white font-semibold rounded-lg shadow-md hover:bg-indigo-700 transition duration-300">
+                    Save Changes
+                </button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Load Phosphor Icons for modern icons -->
+    <script src="https://unpkg.com/phosphor-icons"></script>
+
+</body>
+</html>
